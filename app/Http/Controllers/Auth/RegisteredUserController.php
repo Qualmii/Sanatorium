@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Auth;
 
 use App\Http\Controllers\Controller;
+use App\Jobs\SendRegistrationStatusEmail;
 use App\Models\Section;
 use App\Models\User;
 use App\Providers\RouteServiceProvider;
@@ -17,6 +18,8 @@ use Illuminate\View\View;
 
 class RegisteredUserController extends Controller
 {
+    private const PENDING_REGISTRATION_MESSAGE = 'Вы уже подали заявку на регистрацию, она находится на рассмотрении';
+
     /**
      * Display the registration view.
      */
@@ -59,7 +62,7 @@ class RegisteredUserController extends Controller
             )) {
                 throw ValidationException::withMessages([
                     'email' => $existingEmailUser->is_blocked
-                        ? 'Ваша заявка уже зарегистрирована и ожидает одобрения администратора.'
+                        ? self::PENDING_REGISTRATION_MESSAGE
                         : 'Ваша почта уже была зарегистрирована и вам направлено письмо для подтверждения почты. Пожалуйста, найдите его во входящих письмах и следуйте инструкциям',
                 ]);
             }
@@ -71,7 +74,9 @@ class RegisteredUserController extends Controller
 
             if ($existingPhoneUser && $existingPhoneUser->isNot($existingEmailUser)) {
                 throw ValidationException::withMessages([
-                    'phone' => 'Этот номер телефона уже зарегистрирован.',
+                    'phone' => $existingPhoneUser->is_blocked
+                        ? self::PENDING_REGISTRATION_MESSAGE
+                        : 'Этот номер телефона уже зарегистрирован.',
                 ]);
             }
 
@@ -94,6 +99,8 @@ class RegisteredUserController extends Controller
 
             $section = Section::query()->createOrFirst(['section' => $validated['section']]);
             $user->sections()->attach($section);
+
+            SendRegistrationStatusEmail::dispatch($user->email, $user->name);
 
             return $user;
         });

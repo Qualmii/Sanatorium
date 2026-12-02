@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Jobs\SendRegistrationStatusEmail;
 use App\Models\User;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
@@ -20,7 +21,7 @@ class DeleteUnverifiedUsersCommand extends Command
      *
      * @var string
      */
-    protected $description = 'Delete users who were unblocked but did not verify their email within 7 days';
+    protected $description = 'Delete unapproved applications after 3 days and unverified users after 7 days';
 
     /**
      * Execute the console command.
@@ -30,25 +31,57 @@ class DeleteUnverifiedUsersCommand extends Command
         $deletedCount = 0;
 
         User::query()
-            ->where('is_blocked', false)
-            ->whereNull('email_verified_at')
-            ->whereNotNull('unblocked_at')
-            ->where('unblocked_at', '<=', now()->subDays(7))
+            ->where(function ($query): void {
+                $query
+                    ->where(function ($query): void {
+                        $query
+                            ->where('is_blocked', false)
+                            ->whereNull('email_verified_at')
+                            ->whereNotNull('unblocked_at')
+                            ->where('unblocked_at', '<=', now()->subDays(7));
+                    })
+                    ->orWhere(function ($query): void {
+                        $query
+                            ->where('is_blocked', true)
+                            ->where('created_at', '<=', now()->subDays(3));
+                    });
+            })
             ->chunkById(100, function ($users) use (&$deletedCount): void {
                 $userIds = $users->modelKeys();
 
                 $deletedCount += DB::transaction(function () use ($userIds): int {
-                    $expiredIds = User::query()
+                    $expiredUsers = User::query()
                         ->whereKey($userIds)
-                        ->where('is_blocked', false)
-                        ->whereNull('email_verified_at')
-                        ->whereNotNull('unblocked_at')
-                        ->where('unblocked_at', '<=', now()->subDays(7))
+                        ->where(function ($query): void {
+                            $query
+                                ->where(function ($query): void {
+                                    $query
+                                        ->where('is_blocked', false)
+                                        ->whereNull('email_verified_at')
+                                        ->whereNotNull('unblocked_at')
+                                        ->where('unblocked_at', '<=', now()->subDays(7));
+                                })
+                                ->orWhere(function ($query): void {
+                                    $query
+                                        ->where('is_blocked', true)
+                                        ->where('created_at', '<=', now()->subDays(3));
+                                });
+                        })
                         ->lockForUpdate()
-                        ->pluck('id');
+                        ->get();
 
-                    if ($expiredIds->isEmpty()) {
+                    if ($expiredUsers->isEmpty()) {
                         return 0;
+                    }
+
+                    $expiredIds = $expiredUsers->modelKeys();
+
+                    foreach ($expiredUsers->where('is_blocked', true) as $user) {
+                        SendRegistrationStatusEmail::dispatch(
+                            $user->email,
+                            $user->name,
+                            rejected: true,
+                        );
                     }
 
                     DB::table('section_user')

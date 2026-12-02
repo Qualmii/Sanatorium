@@ -2,10 +2,14 @@
 
 namespace Tests\Feature\Auth;
 
+use App\Jobs\SendRegistrationStatusEmail;
+use App\Mail\RegistrationStatusMail;
 use App\Models\Section;
 use App\Models\User;
 use App\Providers\RouteServiceProvider;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Queue;
 use Tests\TestCase;
 
 class RegistrationTest extends TestCase
@@ -21,6 +25,8 @@ class RegistrationTest extends TestCase
 
     public function test_new_users_can_register(): void
     {
+        Queue::fake();
+
         $response = $this->post('/register', [
             'first_name' => 'Test',
             'last_name' => 'User',
@@ -38,6 +44,19 @@ class RegistrationTest extends TestCase
             'is_blocked' => true,
             'email_verified_at' => null,
         ]);
+        Queue::assertPushed(SendRegistrationStatusEmail::class, fn (SendRegistrationStatusEmail $job): bool => $job->email === 'test@example.com'
+            && ! $job->rejected
+            && $job->connection === 'database'
+            && $job->queue === 'verification-mail');
+
+        $job = Queue::pushed(SendRegistrationStatusEmail::class)->first();
+        $this->assertNotNull($job);
+        Mail::fake();
+        $job->handle();
+
+        Mail::assertSent(RegistrationStatusMail::class, fn (RegistrationStatusMail $mail): bool => ! $mail->rejected
+            && $mail->hasTo('test@example.com')
+            && str_contains($mail->render(), 'Ваша заявка находится на рассмотрении администратора'));
     }
 
     public function test_registration_replaces_an_unverified_account_with_the_same_email(): void
@@ -136,8 +155,58 @@ class RegistrationTest extends TestCase
             'email' => $user->email,
             'password' => 'password',
             'password_confirmation' => 'password',
-        ])->assertSessionHasErrors('email');
+        ])->assertSessionHasErrors([
+            'email' => 'Вы уже подали заявку на регистрацию, она находится на рассмотрении',
+        ]);
 
         $this->assertDatabaseHas('users', ['id' => $user->id]);
+    }
+
+    public function test_expired_but_not_yet_deleted_pending_application_still_blocks_registration(): void
+    {
+        $user = User::factory()->unverified()->create([
+            'email' => 'test@example.com',
+            'phone' => '+79991234567',
+            'is_blocked' => true,
+            'created_at' => now()->subDays(4),
+        ]);
+
+        $this->from('/register')->post('/register', [
+            'first_name' => 'New',
+            'last_name' => 'User',
+            'phone' => $user->phone,
+            'section' => 1,
+            'email' => $user->email,
+            'password' => 'password',
+            'password_confirmation' => 'password',
+        ])->assertSessionHasErrors([
+            'email' => 'Вы уже подали заявку на регистрацию, она находится на рассмотрении',
+        ]);
+
+        $this->assertDatabaseHas('users', ['id' => $user->id]);
+    }
+
+    public function test_pending_application_with_matching_phone_blocks_registration_even_with_a_different_email(): void
+    {
+        $user = User::factory()->unverified()->create([
+            'phone' => '+79991234567',
+            'is_blocked' => true,
+            'created_at' => now()->subDays(4),
+        ]);
+
+        $this->from('/register')->post('/register', [
+            'first_name' => 'New',
+            'last_name' => 'User',
+            'phone' => $user->phone,
+            'section' => 1,
+            'email' => 'different@example.com',
+            'password' => 'password',
+            'password_confirmation' => 'password',
+        ])->assertSessionHasErrors([
+            'phone' => 'Вы уже подали заявку на регистрацию, она находится на рассмотрении',
+        ]);
+
+        $this->assertDatabaseHas('users', ['id' => $user->id]);
+        $this->assertDatabaseMissing('users', ['email' => 'different@example.com']);
     }
 }

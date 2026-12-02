@@ -59,6 +59,21 @@ class AuthenticationTest extends TestCase
         $this->assertGuest();
     }
 
+    public function test_blocked_users_cannot_authenticate_even_if_their_email_is_verified(): void
+    {
+        $user = User::factory()->create([
+            'phone' => '+79991234567',
+            'is_blocked' => true,
+        ]);
+
+        $this->post('/login', [
+            'phone' => $user->phone,
+            'password' => 'password',
+        ])->assertSessionHasErrors('phone');
+
+        $this->assertGuest();
+    }
+
     public function test_users_can_logout(): void
     {
         $user = User::factory()->create();
